@@ -38,18 +38,29 @@ RUN export ANDROID_SDK_ROOT=/android-sdk && \
   rm /android-mugen/app/src/main/res/drawable-ldpi/icon.png && \
   rm /android-mugen/app/src/main/res/drawable-mdpi/icon.png && \
   rm /android-mugen/app/src/main/res/drawable-xhdpi/icon.png && \
+  mv /android-sdk/build-tools/36.0.0 /build-tools && \
   rm -R /android-sdk ~/.gradle ~/.android && \
   unset ANDROID_SDK_ROOT
 
 # Another image with only used resources
-FROM alpine:3.23.3
+# Debian (glibc) so the official Google build-tools run without Alpine edge packages
+FROM debian:trixie-slim
+
+ARG OXIPNG_VERSION="10.2.1"
 
 # Install dependencies
-RUN apk --update --no-cache add curl openjdk17-jdk imagemagick oxipng abseil-cpp-hash gtest libprotobuf fmt && \
-  apk --update --no-cache add android-build-tools --repository=https://dl-cdn.alpinelinux.org/alpine/edge/testing/
-RUN curl -L "https://github.com/carlsonsantana/signmyapp/releases/download/1.1.0/signmyapp.jar" --output /opt/signmyapp.jar && \
-  curl -L "https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar" --output /opt/bundletool.jar && \
-  curl -L "https://github.com/Sable/android-platforms/raw/f2ca864c44f277bbc09afda0ba36437ce22105f0/android-36/android.jar" --output /opt/android.jar
+RUN apt-get update && \
+  apt-get install -y --no-install-recommends ca-certificates curl unzip imagemagick openjdk-21-jdk-headless && \
+  rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL "https://github.com/oxipng/oxipng/releases/download/v${OXIPNG_VERSION}/oxipng-${OXIPNG_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+  | tar xz -C /usr/local/bin --strip-components=1 "oxipng-${OXIPNG_VERSION}-x86_64-unknown-linux-musl/oxipng"
+RUN curl -fsSL "https://github.com/carlsonsantana/signmyapp/releases/download/1.1.0/signmyapp.jar" --output /opt/signmyapp.jar && \
+  curl -fsSL "https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar" --output /opt/bundletool.jar && \
+  curl -fsSL "https://github.com/Sable/android-platforms/raw/f2ca864c44f277bbc09afda0ba36437ce22105f0/android-36/android.jar" --output /opt/android.jar
+
+# zipalign and aapt2 from the Android SDK installed in the first stage
+COPY --from=android-sdk-builder /build-tools /opt/build-tools
+ENV PATH="/opt/build-tools:${PATH}"
 
 # Copy files from previous build
 RUN mkdir /apktool
@@ -75,4 +86,4 @@ ENV GAME_VERSION_NAME="1.0.0"
 # Run build
 WORKDIR /
 COPY script /script
-CMD ["sh", "/script/run.sh"]
+CMD ["bash", "/script/run.sh"]
