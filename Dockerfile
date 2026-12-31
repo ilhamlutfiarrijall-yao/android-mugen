@@ -24,7 +24,7 @@ RUN export ANDROID_SDK_ROOT=/android-sdk && \
   mkdir -p /android-sdk/cmdline-tools && \
   mv cmdline-tools /android-sdk/cmdline-tools/latest && \
   cd /android-sdk/cmdline-tools/latest/bin && \
-  echo "y" | ./sdkmanager "build-tools;36.0.0" "platform-tools" "platforms;android-36" "tools" "ndk;${NDK_VERSION}" && \
+  echo "y" | ./sdkmanager "build-tools;36.0.0" "platform-tools" "platforms;android-36" "ndk;${NDK_VERSION}" && \
   cd /android-mugen && \
   mkdir /android-mugen/app/src/main/assets/mugen/ && \
   touch /android-mugen/app/src/main/assets/mugen/mugen.exe && \
