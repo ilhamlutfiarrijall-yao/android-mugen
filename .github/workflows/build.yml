@@ -1,0 +1,145 @@
+name: Build DOS MUGEN Android
+
+on:
+  workflow_dispatch:
+    inputs:
+      game_name:
+        description: "Nama game di HP"
+        default: "Game Name"
+        required: true
+      app_id:
+        description: "Application ID"
+        default: "com.mycompany.gamename"
+        required: true
+      version_code:
+        description: "Version code (angka, naikkan tiap rilis)"
+        default: "100"
+        required: true
+      version_name:
+        description: "Version name"
+        default: "1.0.0"
+        required: true
+      release_tag:
+        description: "Tag release yang berisi mugen.zip"
+        default: "game"
+        required: true
+      remove_comments:
+        description: "Hapus komentar file MUGEN"
+        type: boolean
+        default: false
+  push:
+    branches: [main, master]
+    paths:
+      - Dockerfile
+      - "script/**"
+      - .github/workflows/build.yml
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: dosmugen-android-builder
+  # Commit android-mugen yang dipakai repo asli
+  ANDROID_MUGEN_COMMIT: 2426289feecb014f91f18310d11ff820e1a0accd
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GAME_NAME: ${{ inputs.game_name }}
+      GAME_APK_NAME: ${{ inputs.app_id }}
+      GAME_VERSION_CODE: ${{ inputs.version_code }}
+      GAME_VERSION_NAME: ${{ inputs.version_name }}
+      GAME_OPTIMIZATION_REMOVE_COMMENTS: ${{ inputs.remove_comments }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Validasi input
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          bad='[]|&<>%\\"'\''[]'
+          [[ "$GAME_NAME" =~ $bad ]] && fail "Nama game tidak boleh berisi | & < > % \\ [ ] atau tanda kutip"
+          [[ "$GAME_APK_NAME" =~ ^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$ ]] || fail "Application ID tidak valid (contoh: com.nama.game)"
+          [[ "$GAME_VERSION_CODE" =~ ^[1-9][0-9]*$ ]] || fail "Version code harus angka bulat"
+          [[ "$GAME_VERSION_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || fail "Version name hanya boleh huruf, angka, titik, _ dan -"
+
+      - name: Ambil source android-mugen
+        run: |
+          if [ ! -f android-mugen/gradlew ]; then
+            rm -rf android-mugen
+            git clone https://github.com/carlsonsantana/dosmugen-android.git android-mugen
+            git -C android-mugen checkout "$ANDROID_MUGEN_COMMIT"
+          fi
+          chmod +x android-mugen/gradlew
+
+      - name: Siapkan file game
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern mugen.zip --dir "$RUNNER_TEMP" \
+            || fail "mugen.zip tidak ditemukan di release '$RELEASE_TAG'"
+          unzip -q "$RUNNER_TEMP/mugen.zip" -d "$RUNNER_TEMP/unzipped"
+
+          # Cari folder yang berisi mugen.exe (boleh di dalam subfolder)
+          exe=$(find "$RUNNER_TEMP/unzipped" -type f -iname mugen.exe -printf '%d %p\n' | sort -n | head -n1 | cut -d' ' -f2-)
+          [ -n "$exe" ] || fail "mugen.exe tidak ada di dalam mugen.zip"
+          dir=$(dirname "$exe")
+          dpmi=$(find "$dir" -maxdepth 1 -type f -iname cwsdpmi.exe | head -n1)
+          [ -n "$dpmi" ] || fail "CWSDPMI.EXE harus satu folder dengan mugen.exe (dari csdpmi*b.zip)"
+
+          # Samakan huruf besar/kecil dengan yang dipakai script/run.sh
+          [ "$exe" = "$dir/mugen.exe" ] || mv "$exe" "$dir/mugen.exe"
+          [ "$dpmi" = "$dir/CWSDPMI.EXE" ] || mv "$dpmi" "$dir/CWSDPMI.EXE"
+          mv "$dir" "$RUNNER_TEMP/mugen"
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build Docker image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build APK dan AAB
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          GAME_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          GAME_KEYSTORE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          GAME_KEYSTORE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/output"
+          args=(--rm
+            -v "$RUNNER_TEMP/mugen:/mugen:ro"
+            -v "$GITHUB_WORKSPACE/icon.png:/icon.png:ro"
+            -v "$RUNNER_TEMP/output:/output"
+            -e GAME_NAME -e GAME_APK_NAME -e GAME_VERSION_CODE
+            -e GAME_VERSION_NAME -e GAME_OPTIMIZATION_REMOVE_COMMENTS)
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/game.key"
+            args+=(-v "$RUNNER_TEMP/game.key:/game_certificate.key:ro"
+              -e GAME_KEYSTORE_PASSWORD -e GAME_KEYSTORE_KEY_ALIAS -e GAME_KEYSTORE_KEY_PASSWORD)
+          else
+            echo "::warning::KEYSTORE_BASE64 kosong, hasil build tidak ditandatangani"
+          fi
+          docker run "${args[@]}" "$IMAGE"
+          ls -lh "$RUNNER_TEMP/output"
+
+      - name: Upload hasil
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: mugen-android-${{ inputs.version_name }}
+          path: |
+            ${{ runner.temp }}/output/*.apk
+            ${{ runner.temp }}/output/*.aab
+          if-no-files-found: error

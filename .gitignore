@@ -1,0 +1,4 @@
+/mugen
+
+/output/**/*
+!/output/.gitkeep
