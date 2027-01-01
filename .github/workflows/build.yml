@@ -46,18 +46,17 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      GAME_NAME: ${{ inputs.game_name }}
-      GAME_APK_NAME: ${{ inputs.app_id }}
-      GAME_VERSION_CODE: ${{ inputs.version_code }}
-      GAME_VERSION_NAME: ${{ inputs.version_name }}
-      GAME_OPTIMIZATION_REMOVE_COMMENTS: ${{ inputs.remove_comments }}
+      GAME_NAME: ${{ inputs.game_name || 'Game Name' }}
+      GAME_APK_NAME: ${{ inputs.app_id || 'com.mycompany.gamename' }}
+      GAME_VERSION_CODE: ${{ inputs.version_code || '100' }}
+      GAME_VERSION_NAME: ${{ inputs.version_name || '1.0.0' }}
+      GAME_OPTIMIZATION_REMOVE_COMMENTS: ${{ inputs.remove_comments || false }}
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
 
       - name: Validasi input
-        if: github.event_name == 'workflow_dispatch'
         run: |
           fail() { echo "::error::$1"; exit 1; }
           bad='[]|&<>%\\"'\''[]'
@@ -76,14 +75,19 @@ jobs:
           chmod +x android-mugen/gradlew
 
       - name: Siapkan file game
-        if: github.event_name == 'workflow_dispatch'
+        id: game
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ inputs.release_tag || 'game' }}
         run: |
           fail() { echo "::error::$1"; exit 1; }
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern mugen.zip --dir "$RUNNER_TEMP" \
-            || fail "mugen.zip tidak ditemukan di release '$RELEASE_TAG'"
+            || {
+              # Saat push, tanpa file game cukup uji build image
+              [ "$GITHUB_EVENT_NAME" = push ] || fail "mugen.zip tidak ditemukan di release '$RELEASE_TAG'"
+              echo "::warning::APK tidak dibuat: mugen.zip belum ada di release '$RELEASE_TAG'"
+              exit 0
+            }
           unzip -q "$RUNNER_TEMP/mugen.zip" -d "$RUNNER_TEMP/unzipped"
 
           # Cari folder yang berisi mugen.exe (boleh di dalam subfolder)
@@ -97,6 +101,7 @@ jobs:
           [ "$exe" = "$dir/mugen.exe" ] || mv "$exe" "$dir/mugen.exe"
           [ "$dpmi" = "$dir/CWSDPMI.EXE" ] || mv "$dpmi" "$dir/CWSDPMI.EXE"
           mv "$dir" "$RUNNER_TEMP/mugen"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v4
 
@@ -110,7 +115,7 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Build APK dan AAB
-        if: github.event_name == 'workflow_dispatch'
+        if: steps.game.outputs.ready == 'true'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           GAME_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -126,19 +131,26 @@ jobs:
             -e GAME_VERSION_NAME -e GAME_OPTIMIZATION_REMOVE_COMMENTS)
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/game.key"
-            args+=(-v "$RUNNER_TEMP/game.key:/game_certificate.key:ro"
-              -e GAME_KEYSTORE_PASSWORD -e GAME_KEYSTORE_KEY_ALIAS -e GAME_KEYSTORE_KEY_PASSWORD)
           else
-            echo "::warning::KEYSTORE_BASE64 kosong, hasil build tidak ditandatangani"
+            echo "::warning::Pakai keystore sementara (hanya untuk tes). Uninstall versi lama sebelum install versi baru."
+            GAME_KEYSTORE_PASSWORD=$(openssl rand -hex 16)
+            export GAME_KEYSTORE_PASSWORD
+            export GAME_KEYSTORE_KEY_ALIAS=test
+            export GAME_KEYSTORE_KEY_PASSWORD="$GAME_KEYSTORE_PASSWORD"
+            keytool -genkeypair -keystore "$RUNNER_TEMP/game.key" -storetype PKCS12 \
+              -storepass "$GAME_KEYSTORE_PASSWORD" -keypass "$GAME_KEYSTORE_KEY_PASSWORD" \
+              -alias "$GAME_KEYSTORE_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Test"
           fi
+          args+=(-v "$RUNNER_TEMP/game.key:/game_certificate.key:ro"
+            -e GAME_KEYSTORE_PASSWORD -e GAME_KEYSTORE_KEY_ALIAS -e GAME_KEYSTORE_KEY_PASSWORD)
           docker run "${args[@]}" "$IMAGE"
           ls -lh "$RUNNER_TEMP/output"
 
       - name: Upload hasil
-        if: github.event_name == 'workflow_dispatch'
+        if: steps.game.outputs.ready == 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: mugen-android-${{ inputs.version_name }}
+          name: mugen-android-${{ env.GAME_VERSION_NAME }}
           path: |
             ${{ runner.temp }}/output/*.apk
             ${{ runner.temp }}/output/*.aab
